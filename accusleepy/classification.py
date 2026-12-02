@@ -1,3 +1,5 @@
+"""Model training and brain state classification."""
+
 import os
 
 import numpy as np
@@ -16,7 +18,6 @@ from accusleepy.models import SSANN
 from accusleepy.signal_processing import (
     create_eeg_emg_image,
     format_img,
-    get_mixture_values,
     mixture_z_score_img,
 )
 
@@ -84,7 +85,7 @@ def create_dataloader(
 def train_ssann(
     annotations_file: str,
     img_dir: str,
-    mixture_weights: np.array,
+    training_class_balance: np.ndarray,
     n_classes: int,
     hyperparameters: Hyperparameters,
 ) -> SSANN:
@@ -92,7 +93,7 @@ def train_ssann(
 
     :param annotations_file: file with information on each training image
     :param img_dir: training image location
-    :param mixture_weights: typical relative frequencies of brain states
+    :param training_class_balance: proportion of each class in the training set
     :param n_classes: number of classes the model will learn
     :param hyperparameters: model training hyperparameters
     :return: trained Sleep Scoring Artificial Neural Network model
@@ -109,7 +110,7 @@ def train_ssann(
     model.train()
 
     # correct for class imbalance
-    weight = torch.tensor((mixture_weights**-1).astype("float32")).to(device)
+    weight = torch.tensor((training_class_balance**-1).astype("float32")).to(device)
 
     criterion = nn.CrossEntropyLoss(weight=weight)
     optimizer = optim.SGD(
@@ -133,16 +134,16 @@ def train_ssann(
 
 def score_recording(
     model: SSANN,
-    eeg: np.array,
-    emg: np.array,
-    mixture_means: np.array,
-    mixture_sds: np.array,
+    eeg: np.ndarray,
+    emg: np.ndarray,
+    mixture_means: np.ndarray,
+    mixture_sds: np.ndarray,
     sampling_rate: int | float,
     epoch_length: int | float,
     epochs_per_img: int,
     brain_state_set: BrainStateSet,
     emg_filter: EMGFilter,
-) -> np.array:
+) -> tuple[np.ndarray, np.ndarray]:
     """Use classification model to get brain state labels for a recording
 
     This assumes signals have been preprocessed to contain an integer
@@ -167,7 +168,7 @@ def score_recording(
 
     # create and scale eeg+emg spectrogram
     img = create_eeg_emg_image(eeg, emg, sampling_rate, epoch_length, emg_filter)
-    img = mixture_z_score_img(
+    img, _ = mixture_z_score_img(
         img,
         mixture_means=mixture_means,
         mixture_sds=mixture_sds,
@@ -192,110 +193,3 @@ def score_recording(
     confidence_scores = 1 / (1 + np.e ** (-logits.cpu().numpy()))
 
     return labels, confidence_scores
-
-
-def example_real_time_scoring_function(
-    model: SSANN,
-    eeg: np.array,
-    emg: np.array,
-    mixture_means: np.array,
-    mixture_sds: np.array,
-    sampling_rate: int | float,
-    epoch_length: int | float,
-    epochs_per_img: int,
-    brain_state_set: BrainStateSet,
-    emg_filter: EMGFilter,
-) -> int:
-    """Example function that could be used for real-time scoring
-
-    This function demonstrates how you could use a model trained in
-    "real-time" mode (current epoch on the right side of each image)
-    to score incoming data. By passing a segment of EEG/EMG data
-    into this function, the most recent epoch will be scored. For
-    example, if the model expects 9 epochs worth of data and the
-    epoch length is 5 seconds, you would pass in 45 seconds of data
-    and would obtain the brain state of the most recent 5 seconds.
-
-    Note:
-    - The EEG and EMG signals must have length equal to
-        sampling_rate * epoch_length * <number of epochs per image>.
-    - The number of samples per epoch must be an integer.
-    - This is just a demonstration, you should customize this for
-        your application and there are probably ways to make it
-        run faster.
-
-    :param model: classification model
-    :param eeg: EEG signal
-    :param emg: EMG signal
-    :param mixture_means: mixture means, for calibration
-    :param mixture_sds: mixture standard deviations, for calibration
-    :param sampling_rate: sampling rate, in Hz
-    :param epoch_length: epoch length, in seconds
-    :param epochs_per_img: number of epochs shown to the model at once
-    :param brain_state_set: set of brain state options
-    :param emg_filter: EMG filter parameters
-    :return: brain state label
-    """
-    # prepare model
-    # this could be done outside the function
-    device = get_device()
-    model = model.to(device)
-    model.eval()
-
-    # create and scale eeg+emg spectrogram
-    img = create_eeg_emg_image(eeg, emg, sampling_rate, epoch_length, emg_filter)
-    img = mixture_z_score_img(
-        img,
-        mixture_means=mixture_means,
-        mixture_sds=mixture_sds,
-        brain_state_set=brain_state_set,
-    )
-    img = format_img(img=img, epochs_per_img=epochs_per_img, add_padding=False)
-
-    # create dataset for inference
-    images = torch.from_numpy(np.array([img.astype("float32")]))
-    images = images[:, None, :, :]  # add channel
-    images = images.to(device)
-
-    # perform classification
-    with torch.no_grad():
-        outputs = model(images)
-        _, predicted = torch.max(outputs, 1)
-
-    label = int(brain_state_set.convert_class_to_digit(predicted.cpu().numpy())[0])
-    return label
-
-
-def create_calibration_file(
-    filename: str,
-    eeg: np.array,
-    emg: np.array,
-    labels: np.array,
-    sampling_rate: int | float,
-    epoch_length: int | float,
-    brain_state_set: BrainStateSet,
-    emg_filter: EMGFilter,
-) -> None:
-    """Create file of calibration data for a subject
-
-    This assumes signals have been preprocessed to contain an integer
-    number of epochs.
-
-    :param filename: filename for the calibration file
-    :param eeg: EEG signal
-    :param emg: EMG signal
-    :param labels: brain state labels, as digits
-    :param sampling_rate: sampling rate, in Hz
-    :param epoch_length: epoch length, in seconds
-    :param brain_state_set: set of brain state options
-    :param emg_filter: EMG filter parameters
-    """
-    img = create_eeg_emg_image(eeg, emg, sampling_rate, epoch_length, emg_filter)
-    mixture_means, mixture_sds = get_mixture_values(
-        img=img,
-        labels=brain_state_set.convert_digit_to_class(labels),
-        brain_state_set=brain_state_set,
-    )
-    pd.DataFrame(
-        {c.MIXTURE_MEAN_COL: mixture_means, c.MIXTURE_SD_COL: mixture_sds}
-    ).to_csv(filename, index=False)

@@ -1,34 +1,28 @@
 {
     "brain_states": [
         {
-            "name": "Wake",
+            "name": "REM",
             "digit": 1,
             "is_scored": true,
-            "frequency": 0.35
+            "frequency": 0.1
+        },
+        {
+            "name": "Wake",
+            "digit": 2,
+            "is_scored": true,
+            "frequency": 0.45
         },
         {
             "name": "NREM",
             "digit": 3,
             "is_scored": true,
-            "frequency": 0.55
-        },
-        {
-            "name": "REM",
-            "digit": 5,
-            "is_scored": true,
-            "frequency": 0.1
-        },
-        {
-            "name": "Artefact",
-            "digit": 6,
-            "is_scored": false,
-            "frequency": 0.0
+            "frequency": 0.45
         }
     ],
-    "default_epoch_length": 1.0,
+    "default_epoch_length": 1,
     "default_overwrite_setting": false,
     "save_confidence_setting": true,
-    "default_min_bout_length": 3.0,
+    "default_min_bout_length": 5.0,
     "emg_filter": {
         "order": 8,
         "bp_lower": 20.0,
@@ -41,5 +35,6 @@
         "training_epochs": 6
     },
     "epochs_to_show": 5,
-    "autoscroll_state": false
+    "autoscroll_state": false,
+    "delete_training_images": true
 }

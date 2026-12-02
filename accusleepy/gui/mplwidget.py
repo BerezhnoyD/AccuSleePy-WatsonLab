@@ -1,6 +1,8 @@
-# Widget with a matplotlib FigureCanvas for manual scoring
+"""Matplotlib FigureCanvas widget for manual scoring."""
+
 from collections.abc import Callable
 
+import matplotlib.axes
 import matplotlib.ticker as mticker
 import numpy as np
 from matplotlib.backend_bases import MouseButton
@@ -8,9 +10,7 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 from matplotlib.gridspec import GridSpec
 from matplotlib.patches import Rectangle
-from matplotlib.widgets import RectangleSelector
-
-# from PySide6.QtWidgets import *
+from matplotlib.widgets import MultiCursor, RectangleSelector
 from PySide6 import QtWidgets
 
 from accusleepy.brain_state_set import BrainStateSet
@@ -28,6 +28,72 @@ SUBPLOT_RIGHT_MARGIN = 0.95
 
 # maximum number of x-axis ticks to show on the lower plot
 MAX_LOWER_X_TICK_N = 7
+
+
+class EpochCursor(MultiCursor):
+    """Vertical line tracking the mouse across the upper subplots
+
+    This previews the epoch that a click would jump to. Differences from
+    MultiCursor: the line is hidden whenever the mouse is not inside one of
+    the axes, and each axes' line is placed at the mouse's pixel x-position
+    (the spectrogram's x-axis is offset by 0.5 epochs from the other
+    subplots, so sharing one data coordinate would misalign the lines).
+    """
+
+    def __init__(self, axes):
+        super().__init__(axes, color="gray", linewidth=1, alpha=0.5)
+        # hide the cursor when the mouse leaves the figure
+        for canvas in self._canvas_infos:
+            canvas.mpl_connect("figure_leave_event", self.hide)
+
+    def onmove(self, event):
+        """Update the cursor to follow the mouse
+
+        :param event: a MouseEvent containing the mouse location
+        """
+        if self.ignore(event) or not event.canvas.widgetlock.available(self):
+            return
+        if not self.visible or not any(ax.contains(event)[0] for ax in self.axes):
+            self.hide()
+            return
+        for ax, line in zip(self.axes, self.vlines, strict=True):
+            # place the line at the mouse's pixel x in this axes' data coords
+            x = ax.transData.inverted().transform((event.x, event.y))[0]
+            line.set_xdata((x, x))
+            line.set_visible(True)
+        self._draw_lines(show=True)
+
+    def hide(self, event=None):
+        """Hide the cursor
+
+        :param event: unused, allows use as an event callback
+        """
+        if not any(line.get_visible() for line in self.vlines):
+            return
+        for line in self.vlines:
+            line.set_visible(False)
+        self._draw_lines(show=False)
+
+    def _draw_lines(self, show: bool):
+        """Redraw the canvas with the cursor shown or hidden
+
+        This restores the cached background, optionally draws the cursor,
+        and blits - mirroring MultiCursor.onmove's redraw logic.
+
+        :param show: whether to draw the cursor lines
+        """
+        if self.useblit:
+            for canvas, info in self._canvas_infos.items():
+                if info["background"]:
+                    canvas.restore_region(info["background"])
+            if show:
+                for ax, line in zip(self.axes, self.vlines, strict=True):
+                    ax.draw_artist(line)
+            for canvas in self._canvas_infos:
+                canvas.blit()
+        else:
+            for canvas in self._canvas_infos:
+                canvas.draw_idle()
 
 
 class MplWidget(QtWidgets.QWidget):
@@ -51,16 +117,33 @@ class MplWidget(QtWidgets.QWidget):
         # upper plot references
         self.upper_marker = None
         self.label_img_ref = None
+        self.confidence_img_ref = None
         self.spec_ref = None
         self.roi = None
         self.editing_patch = None
         self.roi_patch = None
+        self.cursor = None
 
         # lower plot references
         self.eeg_line = None
         self.emg_line = None
         self.top_marker = None
         self.bottom_marker = None
+        self.eeg_epoch_plot = None
+        self.emg_epoch_plot = None
+
+        # full-length image data for the upper plot. Only the columns that
+        # are currently visible get handed to matplotlib, so the originals
+        # are kept here to slice from.
+        self.n_epochs = None
+        self.spec_full = None
+        self.confidence_img_full = None
+        self.spec_extent_y = None
+
+        # cached background for blitting the upper plot's epoch marker
+        self.marker_axes = None
+        self.marker_background = None
+        self._capturing_marker_background = False
 
     def setup_upper_figure(
         self,
@@ -71,7 +154,6 @@ class MplWidget(QtWidgets.QWidget):
         spec: np.array,
         f: np.array,
         emg: np.array,
-        slow_wave: np.array,
         epochs_to_show: int,
         label_display_options: np.array,
         brain_state_set: BrainStateSet,
@@ -119,7 +201,7 @@ class MplWidget(QtWidgets.QWidget):
             axes[0].set_yticks([0])
             axes[0].set_yticklabels(["Conf."])
             axes[0].tick_params(axis="y", color="white")
-            axes[0].imshow(
+            self.confidence_img_ref = axes[0].imshow(
                 confidence_img, aspect="auto", origin="lower", interpolation="None"
             )
             confidence_x = (
@@ -211,29 +293,21 @@ class MplWidget(QtWidgets.QWidget):
             ),
         )
 
+        # keep the full-length image data for set_upper_visible_range
+        self.n_epochs = n_epochs
+        self.spec_full = spec
+        self.confidence_img_full = confidence_img
+        self.spec_extent_y = (-0.5, len(f) + 0.5)
+
         # EMG subplot
         axes[4].set_xticks([])
         axes[4].set_yticks([])
-        
-        
-        if slow_wave is not None:
-            axes[4].set_ylabel("SlowWave", rotation="horizontal", ha="right")
-            axes[4].plot(
-                slow_wave,
-                "k",
-                linewidth=0.5,
-            )
-        else:      
-            axes[4].set_ylabel("EMG", rotation="horizontal", ha="right")
-            axes[4].plot(
-                emg,
-                "k",
-                linewidth=0.5,
-            )
-            #axes[4].set_ylim(bottom=0)
-            
-        
-        
+        axes[4].set_ylabel("EMG", rotation="horizontal", ha="right")
+        axes[4].plot(
+            emg,
+            "k",
+            linewidth=0.5,
+        )
 
         self.canvas.figure.subplots_adjust(
             left=SUBPLOT_LEFT_MARGIN,
@@ -243,6 +317,103 @@ class MplWidget(QtWidgets.QWidget):
         )
 
         self.canvas.axes = axes
+
+        # add the cursor that previews the click-to-jump location
+        # (pass only visible axes: the confidence subplot may be hidden)
+        self.cursor = EpochCursor(axes=[ax for ax in axes if ax.get_visible()])
+
+        # the epoch marker has an axes to itself, so it can be redrawn
+        # without touching the rest of the figure
+        self.marker_axes = axes[2]
+        self.marker_background = None
+        self.canvas.mpl_connect("draw_event", self._discard_marker_background)
+
+    def _discard_marker_background(self, event=None) -> None:
+        """Drop the cached marker background after a full redraw
+
+        Anything that redraws the figure - a zoom, a resize, edited labels,
+        a brightness change - leaves the cached background stale. Listening
+        for the draw catches every one of those without asking each call
+        site to remember.
+
+        :param event: unused, allows use as an event callback
+        """
+        if not self._capturing_marker_background:
+            self.marker_background = None
+
+    def _capture_marker_background(self) -> None:
+        """Redraw the upper figure without its epoch marker and cache it"""
+        self._capturing_marker_background = True
+        try:
+            for marker in self.upper_marker:
+                marker.set_visible(False)
+            self.canvas.draw()
+            self.marker_background = self.canvas.copy_from_bbox(self.marker_axes.bbox)
+        finally:
+            for marker in self.upper_marker:
+                marker.set_visible(True)
+            self._capturing_marker_background = False
+
+    def draw_upper_marker(self) -> None:
+        """Redraw the upper figure's epoch marker and nothing else
+
+        Restoring a cached background and blitting the marker's own (small)
+        axes avoids resampling the spectrogram, which dominates a full
+        redraw of a long recording. Only correct when the marker's position
+        is the sole change to the figure.
+        """
+        if self.marker_background is None:
+            self._capture_marker_background()
+        self.canvas.restore_region(self.marker_background)
+        for marker in self.upper_marker:
+            self.marker_axes.draw_artist(marker)
+        self.canvas.blit(self.marker_axes.bbox)
+        # the cursor blits from a background of its own, captured while the
+        # marker was hidden. refresh it, or the marker jumps back to its
+        # previous position the next time the mouse moves.
+        if self.cursor is not None:
+            for canvas, info in self.cursor._canvas_infos.items():
+                info["background"] = canvas.copy_from_bbox(canvas.figure.bbox)
+
+    def set_upper_visible_range(
+        self, left_epoch: int, right_epoch: int, label_img: np.array
+    ) -> None:
+        """Limit the upper figure's images to the visible epochs
+
+        matplotlib resamples an image's entire data array on every draw,
+        no matter how narrow the axes' x limits are, so a long recording
+        stays expensive to redraw even when zoomed in. Handing it only the
+        visible columns (and moving the extent to match) keeps the cost
+        proportional to what is on screen, which is what the lower figure
+        has always done.
+
+        :param left_epoch: leftmost visible epoch
+        :param right_epoch: rightmost visible epoch
+        :param label_img: brain state labels, as an image
+        """
+        # the labels are rebuilt when they change, so they are passed in
+        # rather than cached here
+        left = max(0, left_epoch)
+        right = min(self.n_epochs - 1, right_epoch)
+        columns = slice(left, right + 1)
+
+        self.label_img_ref.set(data=label_img[:, columns, :])
+        self.label_img_ref.set_extent(
+            (left - 0.5, right + 0.5, -0.5, label_img.shape[0] - 0.5)
+        )
+        if self.confidence_img_ref is not None:
+            self.confidence_img_ref.set(data=self.confidence_img_full[:, columns, :])
+            self.confidence_img_ref.set_extent(
+                (
+                    left - 0.5,
+                    right + 0.5,
+                    -0.5,
+                    self.confidence_img_full.shape[0] - 0.5,
+                )
+            )
+        # the spectrogram's x-axis is offset by 0.5 epochs from the others
+        self.spec_ref.set(data=self.spec_full[:, columns])
+        self.spec_ref.set_extent((left, right + 1, *self.spec_extent_y))
 
     def setup_lower_figure(
         self,
@@ -293,6 +464,14 @@ class MplWidget(QtWidgets.QWidget):
             "k",
             linewidth=0.5,
         )[0]
+        self.eeg_epoch_plot = plot_eeg_emg_epochs(
+            ax=axes[0],
+            samples_per_epoch=samples_per_epoch,
+            samples_shown=samples_shown,
+            epochs_to_show=epochs_to_show,
+        )
+        self.eeg_epoch_plot.set(visible=False)
+
         # top epoch marker
         marker_x = [
             [0, 0],
@@ -306,7 +485,7 @@ class MplWidget(QtWidgets.QWidget):
                 [1 - marker_dy, 1],
             ]
         )
-        for x, y in zip(marker_x, marker_y):
+        for x, y in zip(marker_x, marker_y, strict=True):
             self.top_marker.append(axes[0].plot(x, y - marker_y_offset_top, "r")[0])
 
         # EMG subplot
@@ -324,13 +503,22 @@ class MplWidget(QtWidgets.QWidget):
         axes[1].set_xlim((0, samples_shown))
         axes[1].set_ylim((-1, 1))
         axes[1].set_ylabel("EMG", rotation="horizontal", ha="right")
+
+        self.emg_epoch_plot = plot_eeg_emg_epochs(
+            ax=axes[1],
+            samples_per_epoch=samples_per_epoch,
+            samples_shown=samples_shown,
+            epochs_to_show=epochs_to_show,
+        )
+        self.emg_epoch_plot.set(visible=False)
+
         self.emg_line = axes[1].plot(
             np.zeros(samples_shown),
             "k",
             linewidth=0.5,
         )[0]
 
-        for x, y in zip(marker_x, marker_y):
+        for x, y in zip(marker_x, marker_y, strict=True):
             self.bottom_marker.append(
                 axes[1].plot(x, -1 * (y - marker_y_offset_bottom), "r")[0]
             )
@@ -368,9 +556,7 @@ class MplWidget(QtWidgets.QWidget):
 
     def time_formatter(self, x, pos):
         x = x * self.epoch_length
-        return "{:02d}:{:02d}:{:05.2f}".format(
-            int(x // 3600), int(x // 60) % 60, (x % 60)
-        )
+        return f"{int(x // 3600):02d}:{int(x // 60) % 60:02d}:{x % 60:05.2f}"
 
 
 def resample_x_ticks(x_ticks: np.array) -> np.array:
@@ -397,3 +583,24 @@ def resample_x_ticks(x_ticks: np.array) -> np.array:
             return x_ticks[offset :: round((nl - offset) / 3)]
         elif (nl - offset) % 2 == 0:
             return x_ticks[offset :: round((nl - offset) / 2)]
+
+
+def plot_eeg_emg_epochs(
+    ax: matplotlib.axes, samples_per_epoch: int, samples_shown: int, epochs_to_show: int
+):
+    """Plot epoch boundary markers on EEG/EMG data
+
+    :param ax: axes on which to plot
+    :param samples_per_epoch: number of samples in each epoch
+    :param samples_shown: number of samples of data displayed
+    :param epochs_to_show: number of epochs displayed
+    :return: handle to plot object
+    """
+    return ax.plot(
+        np.repeat(np.arange(samples_per_epoch, samples_shown, samples_per_epoch), 2),
+        np.tile(np.array([-1.5, 1.5, 1.5, -1.5]), epochs_to_show)[
+            : epochs_to_show * 2 - 2
+        ],
+        "gray",
+        linewidth=1,
+    )[0]

@@ -82,10 +82,11 @@ model.
 If you already have all of these files, proceed to Section 4C.
 Models trained on the AccuSleep dataset are provided at
 https://osf.io/py5eb under /python_format/models/ for epoch lengths of
-2.5, 4, 5, and 10 seconds. These models are the "default" type, in that
-they use several epochs of data before and after any given epoch when
-scoring that epoch. (The other model type, called "real-time", only
-uses data from the current epoch and several preceding epochs.)
+2.5, 4, 5, and 10 seconds. These models are the "default" type: they
+use information from several epochs surrounding the currently considered
+epoch. (The other model type, called "real-time", only uses data
+from the current epoch and several preceding epochs. This type of model
+could be used in a real-time feedback loop.)
 
 ## 4A. Creating calibration data files
 
@@ -125,24 +126,27 @@ To train a new model on your own data:
     recording. Calibration files are not required.
 2. Click the "Model training" tab
 3. Choose the number of epochs to consider when scoring each epoch.
-    This will be the "width" of the training images. For "default"
-    type models, this must be an odd number. In general, about 30
-    seconds worth of data is enough.
-4. Choose whether the images used to train the model should be
-    deleted once training is complete. It's generally best to
-    leave this box checked. A (temporary) folder for these files
-    will be created in the same location as the trained model.
-5. Choose whether to create a "default" or "real-time"-type model.
-    Note that scoring recordings in the primary interface requires
-    a default-type model.
-6. Choose whether to calibrate the model. This process uses part
+    This will be the width, in pixels, of the training images.
+    For "default" type models, this must be an odd number. Generally,
+    about 30 seconds worth of data is enough.
+4. Choose whether to create a "default" or "real-time"-type model.
+    Scoring recordings with the AccuSleePy interface requires a
+    default-type model. Only select real-time if you plan to create
+    your own scoring function. For an example real-time scoring
+    function, see `real_time_scoring_example.py`.
+5. Choose whether to calibrate the model. This process uses part
     of the training data to make the model's confidence scores
     more accurately reflect the probability that the output
     labels are accurate. If using calibration, choose what percent
     of the training data to set aside for calibration.
-7. Click "Train classification model" and enter a
+6. Click "Train classification model" and enter a
     filename for the trained model. Training can take some time.
-    The console will display progress updates.
+    The terminal will display progress updates.
+
+As part of the training process, a temporary folder of images will
+be created in the location where the model will be saved. This folder
+is deleted by default, but if you want to keep it for debugging
+purposes, you can change this behavior in the "Settings" tab.
 
 ## 4C. Automatic scoring
 

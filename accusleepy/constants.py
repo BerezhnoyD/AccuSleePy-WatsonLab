@@ -1,3 +1,5 @@
+"""Application-wide constants and default settings."""
+
 import numpy as np
 
 # probably don't change these unless you really need to
@@ -8,7 +10,6 @@ MIXTURE_SD_COL = "mixture_sd"
 # recording file columns
 EEG_COL = "eeg"
 EMG_COL = "emg"
-SL_WAVE_COL = "slow_wave"
 # label file columns
 BRAIN_STATE_COL = "brain_state"
 CONFIDENCE_SCORE_COL = "confidence_score"
@@ -17,13 +18,19 @@ MESSAGE_BOX_MAX_DEPTH = 200
 # clip mixture z-scores above and below this level
 # in the matlab implementation, 4.5 was used
 ABS_MAX_Z_SCORE = 3.5
-# upper frequency limit when generating EEG spectrograms (64 default)
+# upper frequency limit when generating EEG spectrograms
 SPECTROGRAM_UPPER_FREQ = 64
+# minimum number of epochs per brain state needed to create
+# a calibration file or use a recording for model training
+MIN_EPOCHS_PER_STATE = 3
+# Qt widget style for the GUI, which gives the same look on every platform
+QT_STYLE = "Fusion"
 
 
 # very unlikely you will want to change values from here onwards
-# config file location
-CONFIG_FILE = "config.json"
+# config file names
+DEFAULT_CONFIG_FILE = "default_config.json"
+USER_CONFIG_FILE = "config.json"
 # number of times to include the EMG power in a training image
 EMG_COPIES = 9
 # minimum spectrogram window length, in seconds
@@ -70,6 +77,7 @@ EMG_FILTER_KEY = "emg_filter"
 HYPERPARAMETERS_KEY = "hyperparameters"
 EPOCHS_TO_SHOW_KEY = "epochs_to_show"
 AUTOSCROLL_KEY = "autoscroll_state"
+DELETE_TRAINING_IMAGES_KEY = "delete_training_images"
 
 # default values
 # default UI settings
@@ -85,6 +93,7 @@ DEFAULT_BATCH_SIZE = 64
 DEFAULT_LEARNING_RATE = 1e-3
 DEFAULT_MOMENTUM = 0.9
 DEFAULT_TRAINING_EPOCHS = 6
+DEFAULT_DELETE_TRAINING_IMAGES_STATE = True
 # default manual scoring settings
 DEFAULT_EPOCHS_TO_SHOW = 5
 DEFAULT_AUTOSCROLL_STATE = False
